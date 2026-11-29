@@ -208,6 +208,34 @@ function createAdminRouter(io) {
    * already-closed ticket.
    */
   router.post('/tickets/:oid/close', asyncRoute(async (req, res) => {
+    if (livechatBridge.isLivechatOid(req.params.oid)) {
+      const ticket = await livechatBridge.getLivechatTicketDocByOid(req.params.oid);
+      if (!ticket) { return res.status(404).json({ code: 404, message: 'Ticket not found' }); }
+
+      const { rating, feedback } = req.body || {};
+      const hasRating = rating !== undefined && rating !== null && rating !== '';
+      const ratingNum = hasRating ? Number(rating) : null;
+      if (hasRating && (!Number.isInteger(ratingNum) || ratingNum < 1 || ratingNum > 5)) {
+        return res.status(400).json({ code: 400, message: 'rating must be an integer 1-5' });
+      }
+
+      const chatId = livechatBridge.oidToChatId(req.params.oid);
+      if (hasRating) {
+        const stars = '⭐'.repeat(ratingNum);
+        const feedbackText = String(feedback || '').trim();
+        const text = feedbackText ? `Chat closed. Rating: ${stars} (${ratingNum}/5)\n${feedbackText}` : `Chat closed. Rating: ${stars} (${ratingNum}/5)`;
+        const closingRow = await livechatBridge.insertLivechatAdminMessage(req.admin, req.params.oid, { message: text });
+        io.to(String(chatId)).emit('message_new', livechatMessageDoc(closingRow));
+        const closingDoc = livechatBridge.messageAsAdminMessageDoc(closingRow);
+        io.to(req.params.oid).emit('send-message', { success: true, message: 'Message sent successfully', messageDoc: closingDoc });
+        io.to(ADMIN_ROOM).emit('admin:ticket-activity', { ticketId: req.params.oid, lastActivity: closingDoc.createdAt });
+      }
+
+      const updated = await livechatBridge.closeLivechatChat(req.params.oid, { rating: hasRating ? ratingNum : undefined, feedback });
+      io.to(ADMIN_ROOM).emit('admin:ticket-activity', { ticketId: req.params.oid, lastActivity: updated.lastActivity });
+      return res.json({ status: 1, data: updated, message: 'Ticket closed' });
+    }
+
     const ticket = await store.getTicketByOid(req.params.oid);
     if (!ticket) { return res.status(404).json({ code: 404, message: 'Ticket not found' }); }
 

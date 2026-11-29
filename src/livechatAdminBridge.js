@@ -167,8 +167,20 @@ async function insertLivechatAdminMessage(admin, oid, body) {
   return row;
 }
 
+/** Admin manually ends a livechat chat (see admin.js's POST /tickets/:oid/close) - sets ended_at + the optional rating/feedback this system already has columns for, same fields the old chat_tickets close path writes. */
+async function closeLivechatChat(oid, { rating, feedback } = {}) {
+  const chatId = oidToChatId(oid);
+  const now = mysqlNow();
+  await dbExec(
+    `UPDATE livechat_chats SET ended_at = :now, feedback_rating = :rating, feedback_comment = :feedback, updated_at = :now WHERE id = :id`,
+    { now, rating: rating ?? null, feedback: feedback ?? null, id: chatId }
+  );
+  const row = await dbOne(`${CHAT_SELECT} WHERE c.id = :id LIMIT 1`, { id: chatId });
+  return row ? chatAsAdminTicketDoc(row) : null;
+}
+
 module.exports = {
   isLivechatOid, chatIdToOid, oidToChatId,
   getAllLivechatTicketDocs, countLivechatTickets, getLivechatTicketDocByOid, getLivechatMessageDocsByOid,
-  insertLivechatAdminMessage, messageAsAdminMessageDoc, chatAsAdminTicketDoc,
+  insertLivechatAdminMessage, closeLivechatChat, messageAsAdminMessageDoc, chatAsAdminTicketDoc,
 };
