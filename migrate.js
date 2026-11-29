@@ -266,6 +266,145 @@ async function migrate() {
     seeded++;
   }
   console.log(seeded ? `+ seeded ${seeded} topic(s)` : '= topics already present');
+
+  // ---------------------------------------------------------------
+  // Live-chat widget surface (see src/routes/livechat.js, src/
+  // livechatAuth.js) - entirely separate tables from chat_topics/
+  // chat_tickets/chat_messages above, additive only.
+  // ---------------------------------------------------------------
+  await createTableIfMissing('livechat_sessions', `
+    CREATE TABLE livechat_sessions (
+      id VARCHAR(64) PRIMARY KEY,
+      user_id INT NOT NULL,
+      created_at DATETIME NOT NULL,
+      expires_at DATETIME NOT NULL,
+      KEY idx_livechat_sessions_user (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+
+  await createTableIfMissing('livechat_users', `
+    CREATE TABLE livechat_users (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      username VARCHAR(120) NOT NULL DEFAULT '',
+      password VARCHAR(255) NOT NULL DEFAULT '',
+      role VARCHAR(20) NOT NULL DEFAULT 'user',
+      role_id INT NULL,
+      avatar VARCHAR(512) NULL,
+      full_name VARCHAR(120) NOT NULL DEFAULT '',
+      email VARCHAR(190) NULL,
+      is_online TINYINT(1) NOT NULL DEFAULT 0,
+      is_blocked TINYINT(1) NOT NULL DEFAULT 0,
+      group_id INT NULL,
+      wallet_balance DECIMAL(12,2) NOT NULL DEFAULT 0,
+      last_seen DATETIME NULL,
+      mobile VARCHAR(32) NOT NULL DEFAULT '',
+      external_id VARCHAR(64) NOT NULL DEFAULT '',
+      assigned_agent_id INT NULL,
+      fcm_token VARCHAR(255) NULL,
+      created_at DATETIME NOT NULL,
+      updated_at DATETIME NOT NULL,
+      UNIQUE KEY uq_livechat_users_mobile (mobile)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+
+  await createTableIfMissing('livechat_groups', `
+    CREATE TABLE livechat_groups (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      name VARCHAR(120) NOT NULL,
+      description VARCHAR(255) NOT NULL DEFAULT ''
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+
+  await createTableIfMissing('livechat_chats', `
+    CREATE TABLE livechat_chats (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NOT NULL,
+      agent_id INT NULL,
+      status VARCHAR(20) NOT NULL DEFAULT 'queued',
+      priority INT NOT NULL DEFAULT 0,
+      group_id INT NULL,
+      is_ai_enabled TINYINT(1) NOT NULL DEFAULT 0,
+      agent_has_joined TINYINT(1) NOT NULL DEFAULT 0,
+      feedback_rating INT NULL,
+      feedback_comment VARCHAR(1000) NULL,
+      started_at DATETIME NOT NULL,
+      ended_at DATETIME NULL,
+      created_at DATETIME NOT NULL,
+      updated_at DATETIME NOT NULL,
+      KEY idx_livechat_chats_user (user_id, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+
+  await createTableIfMissing('livechat_messages', `
+    CREATE TABLE livechat_messages (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      chat_id INT NOT NULL,
+      sender_id INT NULL,
+      receiver_id INT NULL,
+      content MEDIUMTEXT NOT NULL,
+      type VARCHAR(20) NOT NULL DEFAULT 'text',
+      file_url LONGTEXT NULL,
+      metadata TEXT NULL,
+      is_read TINYINT(1) NOT NULL DEFAULT 0,
+      reply_to_id INT NULL,
+      is_deleted TINYINT(1) NOT NULL DEFAULT 0,
+      created_at DATETIME NOT NULL,
+      updated_at DATETIME NOT NULL,
+      KEY idx_livechat_messages_chat (chat_id, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+
+  await createTableIfMissing('livechat_ai_settings', `
+    CREATE TABLE livechat_ai_settings (
+      id INT PRIMARY KEY,
+      app_name VARCHAR(120) NOT NULL DEFAULT '',
+      ai_name VARCHAR(120) NOT NULL DEFAULT '',
+      ai_avatar VARCHAR(512) NOT NULL DEFAULT '',
+      greeting_message VARCHAR(500) NOT NULL DEFAULT '',
+      knowledge_base MEDIUMTEXT NULL,
+      is_feedback_enabled TINYINT(1) NOT NULL DEFAULT 1,
+      feedback_message VARCHAR(500) NOT NULL DEFAULT '',
+      is_ai_enabled TINYINT(1) NOT NULL DEFAULT 0,
+      updated_at DATETIME NOT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+
+  await createTableIfMissing('livechat_ai_faqs', `
+    CREATE TABLE livechat_ai_faqs (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      question VARCHAR(500) NOT NULL,
+      answer MEDIUMTEXT NOT NULL,
+      created_at DATETIME NOT NULL,
+      updated_at DATETIME NOT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+
+  // Real 3 groups + the ai-settings singleton, both confirmed via a real
+  // captured /api/groups and /api/ai-settings response (see helpdesk.har) -
+  // seeded only if the table is empty, same idempotence as the topics seed
+  // above (an operator who later edits these via the DB/an admin UI isn't
+  // overwritten on the next deploy).
+  const groupCount = await dbOne('SELECT COUNT(*) AS n FROM livechat_groups');
+  if (groupCount.n === 0) {
+    const groups = ['Deposit Issue \u{1F3DB}\u{FE0F}', 'Withdraw Issue \u{1F4B8}', 'Other Issue \u{1F310}'];
+    for (const name of groups) {
+      await dbExec('INSERT INTO livechat_groups (name, description) VALUES (:n, \'\')', { n: name });
+    }
+    console.log(`+ seeded ${groups.length} livechat group(s)`);
+  } else {
+    console.log('= livechat groups already present');
+  }
+
+  const aiSettingsRow = await dbOne('SELECT id FROM livechat_ai_settings WHERE id = 1');
+  if (!aiSettingsRow) {
+    await dbExec(
+      `INSERT INTO livechat_ai_settings (id, app_name, ai_name, ai_avatar, greeting_message, is_feedback_enabled, feedback_message, is_ai_enabled, updated_at)
+       VALUES (1, :appName, :aiName, '', :greeting, 1, :feedback, 0, :now)`,
+      {
+        appName: 'RAMA777 ',
+        aiName: 'RAMA777 Support Assistant',
+        greeting: 'Hello! How can we help you today?',
+        feedback: 'We value your feedback! Please rate your conversation with our agent:',
+        now: nowStr(),
+      }
+    );
+    console.log('+ seeded livechat ai-settings');
+  } else {
+    console.log('= livechat ai-settings already present');
+  }
 }
 
 if (require.main === module) {

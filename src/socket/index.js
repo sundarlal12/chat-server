@@ -8,6 +8,8 @@ const {
 const { rawTicketDoc, createdTicketDoc, socketMessageDoc, chatMessageEventName } = require('../socketDocs');
 const { sendChatPushNotification, chatPushBody } = require('../push');
 const whatsapp = require('../whatsapp');
+const { readSessionIdFromCookieHeader, resolveSessionUser } = require('../livechatAuth');
+const { attachLivechatHandlers } = require('./livechat');
 
 /** Every admin socket joins this room on connect, so an `io.to(ADMIN_ROOM).emit(...)` reaches every logged-in admin regardless of which ticket (if any) they currently have open - used for the ticket-list "something happened" live signal. */
 const ADMIN_ROOM = '__admins__';
@@ -58,6 +60,23 @@ function attachChatSocket(io) {
         return next();
       }
 
+      // The /api/livechat/* widget authenticates with the chat_nexus_sid
+      // cookie (see livechatAuth.js), not a ?token=/?adminToken= query
+      // param - a separate client population from the two branches above
+      // and below, so only take this path if that cookie is both present
+      // AND resolves to a real session; anything else (including no
+      // cookie at all) falls through to the existing customer-token flow
+      // unchanged.
+      const sessionId = readSessionIdFromCookieHeader(socket.handshake.headers?.cookie);
+      if (sessionId) {
+        const livechatUser = await resolveSessionUser(sessionId);
+        if (livechatUser) {
+          socket.isLivechatUser = true;
+          socket.livechatUser = livechatUser;
+          return next();
+        }
+      }
+
       const token = socket.handshake.query?.token || socket.handshake.auth?.token;
       const user = await verifyToken(token);
       if (!user) { return next(new Error('Please authenticate')); }
@@ -79,6 +98,7 @@ function attachChatSocket(io) {
 
   io.on('connection', (socket) => {
     if (socket.isAdmin) { return attachAdminHandlers(io, socket); }
+    if (socket.isLivechatUser) { return attachLivechatHandlers(io, socket); }
 
     const user = socket.user;
     const userOid = String(user.oid);
