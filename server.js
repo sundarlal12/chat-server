@@ -42,7 +42,14 @@ process.on('uncaughtException', (err) => console.error('uncaughtException:', err
 
 const app = express();
 app.use(cors({ origin: '*', methods: ['GET', 'POST', 'OPTIONS'] }));
-app.use(express.json());
+// Default express.json() limit is 100kb - too small for /api/messages'
+// inline base64 image fileUrl (see routes/livechat.js), which silently
+// 413'd every real photo a livechat widget user tried to send (confirmed:
+// a real user's image POST never landed, text messages right before and
+// after it in the same conversation did). 15mb comfortably covers an
+// 8MB original photo at base64's ~1.33x size, matching the existing
+// admin file-upload route's own 8MB limit (routes/admin.js).
+app.use(express.json({ limit: '15mb' }));
 
 app.get('/', (req, res) => res.status(200).send('papa777 chat service'));
 app.get('/health', (req, res) => res.json({ status: 'ok' }));
