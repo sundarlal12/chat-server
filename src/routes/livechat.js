@@ -1,9 +1,11 @@
 const express = require('express');
 const crypto = require('crypto');
 const { pool, dbOne, dbAll, dbExec } = require('../db');
-const { mysqlNow } = require('../helpers');
+const { mysqlNow, iso } = require('../helpers');
 const { createSession, setSessionCookie, attachLivechatUser, requireLivechatUser } = require('../livechatAuth');
 const { userDoc, chatDoc, aiSettingsDoc, messageDoc } = require('../livechatDocs');
+const { chatIdToOid } = require('../livechatAdminBridge');
+const { ADMIN_ROOM } = require('../socket');
 
 /** Same scrypt scheme as adminAuth.js's hashPassword, but hash.salt (dot-separated, hash first) to match a real captured user.password field exactly - this value is never actually verified against anywhere in the captured contract (livechat users authenticate via mobile+externalId from the trusted app context, not a password login), so it only needs to be present and shaped correctly, not meaningfully secret. */
 function makeThrowawayPasswordHash() {
@@ -117,6 +119,9 @@ function createLivechatRouter(io) {
       { uid: req.livechatUser.id, gid: groupId, now }
     );
     const row = await dbOne('SELECT * FROM livechat_chats WHERE id = :id LIMIT 1', { id: result.insertId });
+    // So a brand new, still-empty chat shows up in the admin list right
+    // away rather than only after its first message (see livechatAdminBridge.js).
+    io.to(ADMIN_ROOM).emit('admin:ticket-activity', { ticketId: chatIdToOid(row.id), lastActivity: iso(row.updated_at) });
     res.json({ chat: chatDoc(row), assigned: false, message: 'No agents available. You are queued.' });
   }));
 
@@ -172,6 +177,11 @@ function createLivechatRouter(io) {
     // mirrors a real capture, where the sender's own socket also received
     // message_new for the message it had just POSTed over REST.
     io.to(String(chatId)).emit('message_new', doc);
+    // Admin panel's ticket list live-refresh signal (see
+    // livechatAdminBridge.js) - without this, a new user message here
+    // never nudges the existing admin UI, which only ever listens for
+    // this event, not message_new.
+    io.to(ADMIN_ROOM).emit('admin:ticket-activity', { ticketId: chatIdToOid(chatId), lastActivity: doc.createdAt });
     res.status(201).json(doc);
   }));
 

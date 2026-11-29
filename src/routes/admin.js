@@ -8,6 +8,8 @@ const { socketMessageDoc, chatMessageEventName } = require('../socketDocs');
 const { ADMIN_ROOM, isCustomerConnected } = require('../socket');
 const store = require('../store');
 const { newObjectId } = require('../helpers');
+const livechatBridge = require('../livechatAdminBridge');
+const { messageDoc: livechatMessageDoc } = require('../livechatDocs');
 const { classify, ALLOWED_DESCRIPTION } = require('../attachmentPolicy');
 const { sendChatPushNotification, chatPushBody } = require('../push');
 const whatsapp = require('../whatsapp');
@@ -67,17 +69,34 @@ function createAdminRouter(io) {
 
   router.use(requireAdminAuth());
 
-  /** GET /admin/api/tickets?status=&search=&limit=&offset= - most recently active first. search matches customer name/full name/mobile (operator request - fast lookup). */
+  /**
+   * GET /admin/api/tickets?status=&search=&limit=&offset= - most recently
+   * active first, now merging two sources: the original chat_tickets
+   * system, and /api/livechat/* chats (see livechatAdminBridge.js) which
+   * live in entirely separate tables this endpoint never used to know
+   * about. Can't paginate each source independently and concatenate - the
+   * newest N overall could come entirely from either one - so both are
+   * fetched out to offset+limit, combined, re-sorted by lastActivity, then
+   * sliced for the requested page. Fetches more rows than a single-source
+   * query would at a high offset, acceptable at this service's real
+   * scale (a support inbox, not a high-volume feed).
+   */
   router.get('/tickets', asyncRoute(async (req, res) => {
     const status = (req.query.status || '').trim() || undefined;
     const search = (req.query.search || '').trim() || undefined;
     const limit = Math.min(Number(req.query.limit) || 50, 200);
     const offset = Number(req.query.offset) || 0;
-    const [rows, total] = await Promise.all([
-      store.getAllTickets({ status, search, limit, offset }),
+    const fetchCount = offset + limit;
+    const [ticketRows, ticketTotal, livechatRows, livechatTotal] = await Promise.all([
+      store.getAllTickets({ status, search, limit: fetchCount, offset: 0 }),
       store.countAllTickets({ status, search }),
+      livechatBridge.getAllLivechatTicketDocs({ status, search, limit: fetchCount, offset: 0 }),
+      livechatBridge.countLivechatTickets({ status, search }),
     ]);
-    res.json({ status: 1, total, data: rows.map(adminTicketDoc) });
+    const combined = [...ticketRows.map(adminTicketDoc), ...livechatRows]
+      .sort((a, b) => new Date(b.lastActivity) - new Date(a.lastActivity))
+      .slice(offset, offset + limit);
+    res.json({ status: 1, total: ticketTotal + livechatTotal, data: combined });
   }));
 
   /**
@@ -91,16 +110,45 @@ function createAdminRouter(io) {
     res.json({ status: 1, data: rows.map(adminTicketDoc) });
   }));
 
-  /** GET /admin/api/tickets/:oid/messages - full history, oldest first. */
+  /** GET /admin/api/tickets/:oid/messages - full history, oldest first. Dispatches to the livechat bridge for a virtual livechat oid (see livechatAdminBridge.js), otherwise unchanged. */
   router.get('/tickets/:oid/messages', asyncRoute(async (req, res) => {
+    if (livechatBridge.isLivechatOid(req.params.oid)) {
+      const ticket = await livechatBridge.getLivechatTicketDocByOid(req.params.oid);
+      if (!ticket) { return res.status(404).json({ code: 404, message: 'Ticket not found' }); }
+      const data = await livechatBridge.getLivechatMessageDocsByOid(req.params.oid);
+      return res.json({ status: 1, ticket, data });
+    }
     const ticket = await store.getTicketByOid(req.params.oid);
     if (!ticket) { return res.status(404).json({ code: 404, message: 'Ticket not found' }); }
     const messages = await store.getMessages(String(ticket.oid));
     res.json({ status: 1, ticket: adminTicketDoc(ticket), data: messages.map(messageDoc) });
   }));
 
-  /** POST /admin/api/tickets/:oid/messages - admin reply, broadcast live via socket.io. */
+  /**
+   * POST /admin/api/tickets/:oid/messages - admin reply, broadcast live.
+   * A virtual livechat oid (see livechatAdminBridge.js) is handled
+   * entirely separately: the reply is inserted into livechat_messages
+   * (not chat_messages), broadcast to the chat's room in BOTH shapes -
+   * the raw livechat message_new event (so the customer's /api/livechat
+   * widget, which only knows that shape, renders it live with zero
+   * changes on that side) and the old send-message event (so another
+   * admin with this same virtual ticket open sees it too) - and skips
+   * every real-ticket-only step below it (push notifications, WhatsApp
+   * relay) that doesn't apply here.
+   */
   router.post('/tickets/:oid/messages', asyncRoute(async (req, res) => {
+    if (livechatBridge.isLivechatOid(req.params.oid)) {
+      const ticket = await livechatBridge.getLivechatTicketDocByOid(req.params.oid);
+      if (!ticket) { return res.status(404).json({ code: 404, message: 'Ticket not found' }); }
+      const row = await livechatBridge.insertLivechatAdminMessage(req.admin, req.params.oid, req.body || {});
+      const chatId = livechatBridge.oidToChatId(req.params.oid);
+      const adminDoc = livechatBridge.messageAsAdminMessageDoc(row);
+      io.to(String(chatId)).emit('message_new', livechatMessageDoc(row));
+      io.to(req.params.oid).emit('send-message', { success: true, message: 'Message sent successfully', messageDoc: adminDoc });
+      io.to(ADMIN_ROOM).emit('admin:ticket-activity', { ticketId: req.params.oid, lastActivity: adminDoc.createdAt });
+      return res.json({ status: 1, data: adminDoc, message: 'Message sent successfully' });
+    }
+
     const ticket = await store.getTicketByOid(req.params.oid);
     if (!ticket) { return res.status(404).json({ code: 404, message: 'Ticket not found' }); }
     const message = await insertAdminMessage(req.admin, ticket, req.body || {});

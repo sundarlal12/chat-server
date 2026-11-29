@@ -81,8 +81,12 @@ function messageDoc(row) {
     createdAt: iso(row.created_at),
     replyToId: row.reply_to_id,
     isDeleted: !!row.is_deleted,
-    senderName: row.sender_username || '',
-    senderRole: row.sender_role || 'user',
+    // sender_id NULL = an admin reply (see livechatAdminBridge.js) - no
+    // livechat_users row exists for an admin, so there's no join to read
+    // a name/role from; sender_display_name was cached directly at send
+    // time instead.
+    senderName: row.sender_id === null ? (row.sender_display_name || 'Support') : (row.sender_username || ''),
+    senderRole: row.sender_id === null ? 'agent' : (row.sender_role || 'user'),
   };
 }
 

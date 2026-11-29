@@ -349,6 +349,13 @@ async function migrate() {
       KEY idx_livechat_messages_chat (chat_id, created_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
 
+  // Admin replies (see livechatAdminBridge.js's insertLivechatAdminMessage)
+  // have sender_id NULL - no livechat_users row exists for an admin - so
+  // the display name is cached directly here instead, same "cache it,
+  // don't join for it" convention chat_tickets already uses for
+  // customer_name/etc.
+  await ensureColumn('livechat_messages', 'sender_display_name', 'VARCHAR(120) NULL');
+
   await createTableIfMissing('livechat_ai_settings', `
     CREATE TABLE livechat_ai_settings (
       id INT PRIMARY KEY,
